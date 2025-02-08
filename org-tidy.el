@@ -33,7 +33,7 @@
 (eval-when-compile
   (require 'org))
 
-(defun org-tidy--get-element-pos (element type)
+(defun org-tidy--get-element-pos (element type &optional has-attr)
   "Get position of TYPE from ELEMENT based on org version."
   (if (version< org-version "9.7")
       ;; 老版本使用 property
@@ -41,7 +41,9 @@
     ;; 新版本使用函数
     (pcase type
       (:begin (org-element-begin element))
-      (:end (org-element-end element))
+      (:end (if has-attr
+                (org-element-contents-begin element)
+              (org-element-end element)))
       (_ (org-element-property type element)))))
 
 ;;; Code:
@@ -117,6 +119,13 @@ will not be tidied."
   "If non-nil, org-tidy will protect the overlay by changing local-map."
   :group 'org-tidy
   :type 'boolean)
+
+(defcustom org-tidy-attr-flag nil
+  "Non-nil means should tidy attribute lines."
+  :group 'org-tidy
+  :type '(choice
+          (const :tag "Tidy attribute lines" t)
+          (const :tag "Keep attribute lines" nil)))
 
 (defun org-tidy-protected-text-edit ()
   "Keymap to protect property drawers."
@@ -198,7 +207,7 @@ Otherwise return nil."
     (if (member drawer-name check-list)
         t)))
 
-(defun org-tidy-should-tidy (element)
+(defun org-tidy-should-tidy (element has-attr)
   "Return whether ELEMENT should be tidied."
   (-let* ((type (car element)))
     (pcase type
@@ -218,31 +227,43 @@ Otherwise return nil."
                  element org-tidy-property-drawer-property-whitelist)
               (not (org-tidy-property-drawer-has-key-in-list
                     element
-                    org-tidy-property-drawer-property-blacklist))))))))
+                    org-tidy-property-drawer-property-blacklist)))))
+      ('paragraph
+       (and org-tidy-attr-flag has-attr)))))
+
+(defun org-tidy--element-attr-p (element)
+  "Return whether ELEMENT has attributes."
+  (or
+   (org-element-property :attr_org element)
+   (org-element-property :attr_html element)))
 
 (defun org-tidy--element-to-ov (element)
   "Turn a single property ELEMENT into a plist for merge."
-  (let* ((should-tidy (org-tidy-should-tidy element))
+  (let* ((has-attr (and (org-tidy--element-attr-p element) t))
+         (should-tidy (org-tidy-should-tidy element has-attr))
          (beg (org-tidy--get-element-pos element :begin))
-         (end (org-tidy--get-element-pos element :end))
+         (end (org-tidy--get-element-pos element :end has-attr))
          (is-top-property (= 1 beg))
          (push-ovly nil)
          (display nil))
 
     (pcase (list is-top-property org-tidy-top-property-style
-                 org-tidy-properties-style)
-      (`(t invisible ,_)
+                 has-attr org-tidy-properties-style)
+      (`(t invisible ,_ ,_)
        (setq display 'empty push-ovly t))
 
-      (`(t keep ,_) )
+      (`(t keep ,_ ,_) )
 
-      (`(nil ,_ invisible)
+      (`(nil ,_ t ,_)
        (setq display 'empty push-ovly t))
 
-      (`(nil ,_ inline)
+      (`(nil ,_ nil invisible)
+       (setq display 'empty push-ovly t))
+
+      (`(nil ,_ nil inline)
        (setq display 'inline-symbol push-ovly t))
 
-      (`(nil ,_ fringe)
+      (`(nil ,_ nil fringe)
        (setq display 'fringe push-ovly t)))
 
     (when (and should-tidy push-ovly)
@@ -337,7 +358,7 @@ Otherwise return nil."
     (condition-case err
         (let* ((ast (org-element-parse-buffer))
                (raw-ovs (org-element-map ast
-                           '(property-drawer drawer)
+                           '(property-drawer drawer paragraph)
                          (lambda (element)
                            (org-tidy--element-to-ov element)))))
           (org-tidy--put-overlays
