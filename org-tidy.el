@@ -200,23 +200,22 @@ AFTER-P, BEG, and END are as described in `modification-hooks'."
    #b00100100])
 
 (defun org-tidy-overlay-exists (ovly-beg ovly-end)
-  "Check whether overlay from OVLY-BEG to OVLY-END exists."
-  (-filter (lambda (item)
-             (when (eq (plist-get item :type) 'property)
-               (let* ((ov (plist-get item :ov))
-                      (old-ovly-beg (overlay-start ov))
-                      (old-ovly-end (overlay-end ov)))
-                 (and old-ovly-beg
-                      old-ovly-end
-                      (= ovly-beg old-ovly-beg)
-                      (>= ovly-end old-ovly-end)))))
-           org-tidy-overlays))
+  "Check whether an org-tidy property overlay from OVLY-BEG to OVLY-END exists."
+  (let ((found nil))
+    (dolist (ov (overlays-in ovly-beg ovly-end))
+      (when (and (eq (overlay-get ov 'org-tidy) 'property)
+                 (= ovly-beg (overlay-start ov))
+                 (>= ovly-end (overlay-end ov)))
+        (setq found t)))
+    found))
 
 (defun org-tidy--make-protect-ov (protect-beg protect-end)
   "Make a protection overlay from PROTECT-BEG to PROTECT-END.
 Uses `modification-hooks' with FRONT-ADVANCE t and REAR-ADVANCE nil so it
 never interferes with keymaps or stretches into newly typed text."
   (let ((protect-ov (make-overlay protect-beg protect-end nil t nil)))
+    (overlay-put protect-ov 'org-tidy 'protect)
+    (overlay-put protect-ov 'evaporate t)
     (overlay-put protect-ov 'modification-hooks
                  (list #'org-tidy--protect-modification-hook))
     (push (list :type 'protect :ov protect-ov) org-tidy-overlays)))
@@ -401,6 +400,8 @@ Otherwise return nil."
                  (ovly (ignore-errors
                         (make-overlay ovly-beg ovly-end nil t nil))))
       (when ovly
+        (overlay-put ovly 'org-tidy 'property)
+        (overlay-put ovly 'evaporate t)
         (pcase display
           ('empty (overlay-put ovly 'display ""))
 
@@ -423,13 +424,11 @@ Otherwise return nil."
 (defun org-tidy-untidy-buffer ()
   "Untidy."
   (interactive)
-  (while org-tidy-overlays
-    (-let* ((item (pop org-tidy-overlays))
-            ((&plist :type type) item))
-      (pcase type
-        ('property (delete-overlay (plist-get item :ov)))
-        ('protect (delete-overlay (plist-get item :ov)))
-        (_ nil)))))
+  (save-restriction
+    (widen)
+    (remove-overlays (point-min) (point-max) 'org-tidy 'property)
+    (remove-overlays (point-min) (point-max) 'org-tidy 'protect))
+  (setq org-tidy-overlays nil))
 
 (defun org-tidy-buffer ()
   "Tidy."
@@ -485,6 +484,7 @@ Otherwise return nil."
             (let* ((width 10))
               (setq left-fringe-width width)
               (set-window-fringes nil width)))
+        (org-tidy-untidy-buffer)
         (org-tidy-buffer)
         (add-hook 'before-save-hook #'org-tidy-on-save nil t))
     (progn
