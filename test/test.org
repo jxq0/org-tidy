@@ -140,6 +140,35 @@ wer
   note
 :END:
 
+* Issue #32: Important properties indicator
+** TODO Task with only DATE_CREATED (should show no indicator)
+:PROPERTIES:
+:DATE_CREATED: [2026-12-16 Wed]
+:END:
+Only has a routine DATE_CREATED property.
+
+** TODO Task with LAST_REPEAT (important: e.g. blue)
+:PROPERTIES:
+:DATE_CREATED: [2026-12-16 Wed]
+:LAST_REPEAT:  [2026-12-15 Tue 10:00]
+:END:
+Contains LAST_REPEAT.
+
+** TODO Task with ANOTHER_IMPORTANT_PROPERTY (important: e.g. green)
+:PROPERTIES:
+:DATE_CREATED: [2026-12-16 Wed]
+:ANOTHER_IMPORTANT_PROPERTY: foo
+:END:
+Contains ANOTHER_IMPORTANT_PROPERTY.
+
+** TODO Task with both important properties (e.g. blue + green)
+:PROPERTIES:
+:DATE_CREATED: [2026-12-16 Wed]
+:LAST_REPEAT:  [2026-12-15 Tue 10:00]
+:ANOTHER_IMPORTANT_PROPERTY: bar
+:END:
+Contains both LAST_REPEAT and ANOTHER_IMPORTANT_PROPERTY.
+
 * End
 
 # Local Variables:
