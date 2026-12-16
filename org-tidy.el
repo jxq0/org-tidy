@@ -71,6 +71,42 @@
   :group 'org-tidy
   :type 'string)
 
+(defcustom org-tidy-property-drawer-indicators nil
+  "Indicators for important properties in property drawers.
+When non-nil, each entry specifies a property key and how to display its
+inline indicator when that property is present in a tidied property drawer.
+Multiple matching properties produce multiple indicators in the order they
+appear in this list.
+
+Each entry may be:
+- KEY (a string): display `org-tidy-properties-inline-symbol' with default face.
+- (KEY . STRING): display STRING (which may already have text properties).
+- (KEY . FACE): display `org-tidy-properties-inline-symbol' with FACE, where
+  FACE is a face symbol (e.g., `error') or a face attribute plist
+  (e.g., (:foreground \"blue\")).
+- (KEY . PLIST): a plist with optional `:symbol' (string) and `:face'
+  (face symbol or face attribute plist).
+
+Property keys are matched case-insensitively.  If a property drawer does
+not match any entry, it falls back to `org-tidy-properties-style'.  To show
+indicators only for important properties and hide indicators for ordinary
+drawers, set `org-tidy-properties-style' to `invisible'."
+  :group 'org-tidy
+  :type '(repeat
+          (choice
+           (string :tag "Property name (default symbol)")
+           (cons :tag "Property -> Custom string"
+                 (string :tag "Property name")
+                 (string :tag "Indicator string"))
+           (cons :tag "Property -> Face"
+                 (string :tag "Property name")
+                 (face :tag "Face"))
+           (cons :tag "Property -> Symbol and/or Face"
+                 (string :tag "Property name")
+                 (plist :key-type (choice (const :symbol)
+                                          (const :face))
+                        :value-type sexp)))))
+
 (defcustom org-tidy-property-drawer-flag t
   "Non-nil means should tidy property drawers."
   :group 'org-tidy
@@ -220,36 +256,91 @@ Otherwise return nil."
                     element
                     org-tidy-property-drawer-property-blacklist))))))))
 
+(defun org-tidy--property-drawer-keys (element)
+  "Return list of downcased property keys in property drawer ELEMENT."
+  (let (keys)
+    (dolist (child (org-element-contents element))
+      (when (eq (org-element-type child) 'node-property)
+        (when-let* ((key (org-element-property :key child)))
+          (push (downcase key) keys))))
+    keys))
+
+(defun org-tidy--format-indicator (spec)
+  "Format a single indicator from SPEC into a display string."
+  (cond
+   ((null spec) org-tidy-properties-inline-symbol)
+   ((stringp spec) spec)
+   ((and (listp spec)
+         (or (plist-member spec :symbol)
+             (plist-member spec :face)))
+    (let ((sym (or (plist-get spec :symbol)
+                   org-tidy-properties-inline-symbol))
+          (face (plist-get spec :face)))
+      (if face
+          (propertize sym 'face face)
+        sym)))
+   (t
+    (propertize org-tidy-properties-inline-symbol 'face spec))))
+
+(defun org-tidy--property-drawer-indicator (element)
+  "Return inline indicator string for property drawer ELEMENT, or nil."
+  (when (and org-tidy-property-drawer-indicators
+             (eq (org-element-type element) 'property-drawer))
+    (let ((keys (org-tidy--property-drawer-keys element))
+          (parts nil))
+      (dolist (entry org-tidy-property-drawer-indicators)
+        (let ((key (if (stringp entry) entry (car entry)))
+              (spec (if (stringp entry) nil (cdr entry))))
+          (when (and (stringp key)
+                     (member (downcase key) keys))
+            (push (org-tidy--format-indicator spec) parts))))
+      (when parts
+        (concat " " (mapconcat #'identity (nreverse parts) " "))))))
+
 (defun org-tidy--element-to-ov (element)
   "Turn a single property ELEMENT into a plist for merge."
   (let* ((should-tidy (org-tidy-should-tidy element))
          (beg (org-tidy--get-element-pos element :begin))
          (end (org-tidy--get-element-pos element :end))
          (is-top-property (= 1 beg))
+         (indicator (and (not is-top-property)
+                         (org-tidy--property-drawer-indicator element)))
          (push-ovly nil)
          (display nil))
 
-    (pcase (list is-top-property org-tidy-top-property-style
-                 org-tidy-properties-style)
-      (`(t invisible ,_)
-       (setq display 'empty push-ovly t))
+    (if indicator
+        (setq display indicator push-ovly t)
+      (pcase (list is-top-property org-tidy-top-property-style
+                   org-tidy-properties-style)
+        (`(t invisible ,_)
+         (setq display 'empty push-ovly t))
 
-      (`(t keep ,_) )
+        (`(t keep ,_) )
 
-      (`(nil ,_ invisible)
-       (setq display 'empty push-ovly t))
+        (`(nil ,_ invisible)
+         (setq display 'empty push-ovly t))
 
-      (`(nil ,_ inline)
-       (setq display 'inline-symbol push-ovly t))
+        (`(nil ,_ inline)
+         (setq display 'inline-symbol push-ovly t))
 
-      (`(nil ,_ fringe)
-       (setq display 'fringe push-ovly t)))
+        (`(nil ,_ fringe)
+         (setq display 'fringe push-ovly t))))
 
     (when (and should-tidy push-ovly)
       (list :beg beg
             :end end
             :is-top-property is-top-property
             :display display))))
+
+(defun org-tidy--merge-display (d1 d2)
+  "Merge two display specs D1 and D2 for adjacent drawers."
+  (cond
+   ((eq d1 'empty) d2)
+   ((eq d2 'empty) d1)
+   ((and (stringp d1) (stringp d2)) (concat d1 d2))
+   ((stringp d1) d1)
+   ((stringp d2) d2)
+   (t d1)))
 
 (defun org-tidy--merge-raw-ovs (raw-ovs)
   "Merge adjacent RAW-OVS."
@@ -261,7 +352,12 @@ Otherwise return nil."
              (last (car result))
              (last-end (plist-get last :end)))
         (if (and last (= curr-beg last-end))
-            (setf (car result) (plist-put last :end curr-end))
+            (setf (car result)
+                  (plist-put
+                   (plist-put last :end curr-end)
+                   :display (org-tidy--merge-display
+                             (plist-get last :display)
+                             (plist-get curr :display))))
           (push curr result)))
       (setq raw-ovs (cdr raw-ovs)))
     result))
@@ -311,7 +407,10 @@ Otherwise return nil."
 
           ('fringe
            (overlay-put ovly 'display
-                        '(left-fringe org-tidy-fringe-bitmap-sharp org-drawer))))
+                        '(left-fringe org-tidy-fringe-bitmap-sharp org-drawer)))
+
+          ((pred stringp)
+           (overlay-put ovly 'display display)))
 
         (push (list :type 'property :ov ovly) org-tidy-overlays)
 

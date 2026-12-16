@@ -47,6 +47,20 @@ If you need to edit a lot of drawers, you can ~M-x org-tidy-toggle~. Then the bu
 
 - ~org-tidy-properties-inline-symbol~ The inline symbol.
 
+- ~org-tidy-property-drawer-indicators~ Customize inline indicators for specific important properties in property drawers (matched case-insensitively). Multiple matching properties display multiple indicators in order. When a property drawer matches no entry, it falls back to ~org-tidy-properties-style~.
+  - ~"PROP"~ — show ~org-tidy-properties-inline-symbol~ with the default face
+  - ~("PROP" . "★")~ — show a custom string
+  - ~("PROP" . FACE)~ — show ~org-tidy-properties-inline-symbol~ with a face symbol or face plist (e.g. ~error~ or ~(:foreground "blue")~)
+  - ~("PROP" . (:symbol "↻" :face (:foreground "blue")))~ — customize both symbol and face
+
+  For example, to hide indicators for ordinary property drawers (e.g. containing only ~:DATE_CREATED:~) and only show colored indicators for important properties:
+  #+begin_src emacs-lisp
+  (setq org-tidy-properties-style 'invisible)
+  (setq org-tidy-property-drawer-indicators
+        '(("LAST_REPEAT" . (:foreground "blue"))
+          ("ANOTHER_IMPORTANT_PROPERTY" . (:foreground "green"))))
+  #+end_src
+
 - ~org-tidy-property-drawer-flag~ Whether to tidy property drawers.
 
 - ~org-tidy-property-drawer-property-whitelist~ The whitelist of properties. If set, only property drawers which contain property in this list *will* be tidied.
