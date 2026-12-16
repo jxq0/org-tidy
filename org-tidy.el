@@ -150,27 +150,37 @@ will not be tidied."
   :type '(repeat string))
 
 (defcustom org-tidy-protect-overlay t
-  "If non-nil, org-tidy will protect the overlay by changing local-map."
+  "If non-nil, org-tidy will protect hidden drawers from accidental deletion."
   :group 'org-tidy
   :type 'boolean)
 
-(defun org-tidy-protected-text-edit ()
-  "Keymap to protect property drawers."
-  (interactive)
-  (user-error "Property drawer is protected in org-tidy mode"))
-
-(defvar org-tidy-properties-backspace-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "<backspace>") #'org-tidy-protected-text-edit)
-    map)
-  "Keymap to protect property drawers.")
-
-(defvar org-tidy-properties-delete-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-d") #'org-tidy-protected-text-edit)
-    (define-key map (kbd "<deletechar>") #'org-tidy-protected-text-edit)
-    map)
-  "Keymap to protect property drawers.")
+(defun org-tidy--protect-modification-hook (ov after-p beg end &optional _len)
+  "Prevent accidental partial edits to a hidden drawer covered by OV.
+AFTER-P, BEG, and END are as described in `modification-hooks'."
+  (when (and (not after-p)
+             org-tidy-protect-overlay
+             (not undo-in-progress)
+             (not inhibit-read-only))
+    (let ((ov-beg (overlay-start ov))
+          (ov-end (overlay-end ov)))
+      (when (and ov-beg ov-end)
+        (cond
+         ;; Block inserting text right after :END: (visually after ♯),
+         ;; which would silently corrupt the :END: line.
+         ((and (= beg end)
+               (= beg (1- ov-end)))
+          (user-error "Property drawer is protected in org-tidy mode"))
+         ;; Block partial deletions eating into the drawer boundaries
+         ;; (leading newline, :END: tail, or trailing newline), while
+         ;; allowing full drawer removal (e.g. kill-region over subtree,
+         ;; org-cut-subtree, org-refile, org-delete-property removing the
+         ;; last property, revert-buffer) and interior property edits.
+         ((and (< beg end)
+               (not (and (<= beg (1+ ov-beg))
+                         (>= end ov-end)))
+               (or (<= beg ov-beg)
+                   (>= end (1- ov-end))))
+          (user-error "Property drawer is protected in org-tidy mode")))))))
 
 (defvar-local org-tidy-overlays nil
   "Variable to store the regions we put an overlay on.")
@@ -192,24 +202,24 @@ will not be tidied."
 (defun org-tidy-overlay-exists (ovly-beg ovly-end)
   "Check whether overlay from OVLY-BEG to OVLY-END exists."
   (-filter (lambda (item)
-             (let* ((ov (plist-get item :ov))
-                    (old-ovly-beg (overlay-start ov))
-                    (old-ovly-end (overlay-end ov)))
-               (and (= ovly-beg old-ovly-beg)
-                    (>= ovly-end old-ovly-end))))
+             (when (eq (plist-get item :type) 'property)
+               (let* ((ov (plist-get item :ov))
+                      (old-ovly-beg (overlay-start ov))
+                      (old-ovly-end (overlay-end ov)))
+                 (and old-ovly-beg
+                      old-ovly-end
+                      (= ovly-beg old-ovly-beg)
+                      (>= ovly-end old-ovly-end)))))
            org-tidy-overlays))
 
-(defun org-tidy-make-protect-ov (backspace-beg backspace-end del-beg del-end)
-  "Make two read-only overlay: (BACKSPACE-BEG, BACKSPACE-END) (DEL-BEG, DEL-END)."
-  (let* ((backspace-ov (make-overlay backspace-beg backspace-end nil t t))
-         (del-ov (make-overlay del-beg del-end nil t nil)))
-    (overlay-put backspace-ov
-                 'local-map org-tidy-properties-backspace-map)
-    (overlay-put del-ov
-                 'local-map org-tidy-properties-delete-map)
-
-    (push (list :type 'protect :ov backspace-ov) org-tidy-overlays)
-    (push (list :type 'protect :ov del-ov) org-tidy-overlays)))
+(defun org-tidy--make-protect-ov (protect-beg protect-end)
+  "Make a protection overlay from PROTECT-BEG to PROTECT-END.
+Uses `modification-hooks' with FRONT-ADVANCE t and REAR-ADVANCE nil so it
+never interferes with keymaps or stretches into newly typed text."
+  (let ((protect-ov (make-overlay protect-beg protect-end nil t nil)))
+    (overlay-put protect-ov 'modification-hooks
+                 (list #'org-tidy--protect-modification-hook))
+    (push (list :type 'protect :ov protect-ov) org-tidy-overlays)))
 
 (defun org-tidy-property-drawer-has-key-in-list (element check-list)
   "Return t if the property drawer ELEMENT contain a key in CHECK-LIST.
@@ -369,17 +379,11 @@ Otherwise return nil."
                              :end
                              :is-top-property) l)
                     (ovly-beg (if is-top-property 1 (1- beg)))
-                    (ovly-end (if is-top-property end (1- end)))
-                    (backspace-beg (1- end))
-                    (backspace-end end)
-                    (del-beg (max 1 (1- beg)))
-                    (del-end (1+ del-beg)))
+                    (ovly-end (if is-top-property end (1- end))))
               (append l (list :ovly-beg ovly-beg
                               :ovly-end ovly-end
-                              :backspace-beg backspace-beg
-                              :backspace-end backspace-end
-                              :del-beg del-beg
-                              :del-end del-end))))
+                              :protect-beg ovly-beg
+                              :protect-end end))))
           merged-ovs))
 
 (defun org-tidy--put-overlays (ovs)
@@ -389,8 +393,7 @@ Otherwise return nil."
 
   (dolist (l ovs)
     (-when-let* (((&plist :ovly-beg :ovly-end :display
-                          :backspace-beg :backspace-end
-                          :del-beg :del-end) l)
+                          :protect-beg :protect-end) l)
                  (valid-pos (and (numberp ovly-beg)
                                (numberp ovly-end)
                                (> ovly-end ovly-beg)))
@@ -414,9 +417,8 @@ Otherwise return nil."
 
         (push (list :type 'property :ov ovly) org-tidy-overlays)
 
-        (if org-tidy-protect-overlay
-            (org-tidy-make-protect-ov backspace-beg backspace-end
-                                      del-beg del-end))))))
+        (when org-tidy-protect-overlay
+          (org-tidy--make-protect-ov protect-beg protect-end))))))
 
 (defun org-tidy-untidy-buffer ()
   "Untidy."
